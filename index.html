@@ -423,7 +423,29 @@
       <div class="final-emoji">💌✨</div>
       <h1 class="title">All set!</h1>
       <p class="sub" id="doneMsg">Your keepsake is on its way.</p>
+
+      <div class="field">
+        <label for="shareLink">Your keepsake link — send this to them</label>
+        <div class="discount-row">
+          <input type="text" id="shareLink" readonly>
+          <button class="btn btn-ghost" id="copyLinkBtn">Copy</button>
+        </div>
+        <div class="msg-note" id="copyNote"></div>
+      </div>
+
       <button class="btn btn-ghost" id="restartBtn">Start over</button>
+    </div>
+  </section>
+
+  <!-- ================= SHARED CARD VIEW : what the link opens to ================= -->
+  <section class="screen" id="screen-card-view">
+    <div class="card">
+      <img class="romantic-gif" id="cardViewGif" alt="Two cats nuzzling with a heart">
+      <div class="final-emoji" id="cardViewEmoji">🎉💗🎉</div>
+      <h1 class="title" id="cardViewTitle"></h1>
+      <div class="names-line" id="cardViewNames"></div>
+      <div class="message-box" id="cardViewMsg"></div>
+      <button class="btn btn-ghost" id="cardViewMakeOwn">Make your own</button>
     </div>
   </section>
 
@@ -702,8 +724,42 @@ document.getElementById('payButton').addEventListener('click', ()=>{
   }
 });
 
+/* ============================================================
+   COMPACT LINK ENCODING — shrinks the link vs. plain base64
+   (short JSON keys/values + UTF-8-safe base64url, no percent-encoding bloat)
+   ============================================================ */
+function utf8ToBase64Url(str){
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  bytes.forEach(b => { binary += String.fromCharCode(b); });
+  return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function base64UrlToUtf8(b64url){
+  let b64 = b64url.replace(/-/g,'+').replace(/_/g,'/');
+  while (b64.length % 4) b64 += '=';
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i=0; i<binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function buildShareLink(){
+  const payload = {
+    t: state.type === 'proposal' ? 'p' : 's',   // p = proposal, s = sorry
+    th: state.theme === 'boy' ? 'b' : 'g',       // b = boy, g = girl
+    f: state.fromName,
+    o: state.toName,
+    m: state.customMsg
+  };
+  const encoded = utf8ToBase64Url(JSON.stringify(payload));
+  const base = window.location.origin + window.location.pathname;
+  return `${base}?c=${encoded}`;
+}
+
 function finishUp(message){
   document.getElementById('doneMsg').textContent = message;
+  document.getElementById('shareLink').value = buildShareLink();
+  document.getElementById('copyNote').textContent = '';
   spawnHeartBurst(document.body, 30);
   showScreen('screen-done');
 }
@@ -718,6 +774,24 @@ document.getElementById('restartBtn').addEventListener('click', ()=>{
   document.getElementById('discountCode').value = '';
   document.body.classList.remove('theme-boy');
   showScreen('screen-start');
+});
+
+document.getElementById('copyLinkBtn').addEventListener('click', ()=>{
+  const input = document.getElementById('shareLink');
+  const note = document.getElementById('copyNote');
+  input.focus();
+  input.select();
+  input.setSelectionRange(0, 99999); // mobile Safari needs this
+
+  function ok(){ note.textContent = "Link copied!"; note.className = "msg-note ok"; }
+  function fail(){ note.textContent = "Couldn't auto-copy — it's selected, so press Ctrl/Cmd+C."; note.className = "msg-note err"; }
+
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(input.value).then(ok).catch(fail);
+  } else {
+    try{ document.execCommand('copy') ? ok() : fail(); }
+    catch(e){ fail(); }
+  }
 });
 
 /* ============================================================
@@ -775,6 +849,64 @@ function spawnHeartBurst(anchorEl, count){
     setTimeout(()=> el.remove(), 950);
   }
 }
+
+/* ============================================================
+   SHARED LINK VIEWER — what opens when someone taps the keepsake link
+   ============================================================ */
+function showSharedCardIfPresent(){
+  const params = new URLSearchParams(window.location.search);
+  let payload = null;
+
+  // new, shorter format: ?c=
+  const c = params.get('c');
+  if (c){
+    try{
+      const obj = JSON.parse(base64UrlToUtf8(c));
+      payload = {
+        type: obj.t === 'p' ? 'proposal' : 'sorry',
+        theme: obj.th === 'b' ? 'boy' : 'girl',
+        fromName: obj.f,
+        toName: obj.o,
+        customMsg: obj.m
+      };
+    } catch(e){ payload = null; }
+  }
+
+  // fallback: older, longer format from links made before this update: ?card=
+  if (!payload){
+    const legacy = params.get('card');
+    if (legacy){
+      try{ payload = JSON.parse(decodeURIComponent(atob(legacy))); }
+      catch(e){ payload = null; }
+    }
+  }
+
+  if (!payload) return false;
+
+  const isProposal = payload.type === 'proposal';
+  document.body.classList.toggle('theme-boy', payload.theme === 'boy');
+
+  document.getElementById('cardViewGif').src = ROMANTIC_GIF_DATA_URI;
+  document.getElementById('cardViewEmoji').textContent = isProposal ? "💍💗💍" : "🌷💛🌷";
+  document.getElementById('cardViewTitle').textContent = isProposal
+    ? `${payload.toName}, will you be mine?`
+    : `${payload.toName}, I'm sorry`;
+  document.getElementById('cardViewNames').textContent = `${payload.fromName} → ${payload.toName}`;
+  document.getElementById('cardViewMsg').textContent = payload.customMsg
+    || (isProposal
+        ? "There's only one honest answer here."
+        : "I really am sorry — please give me a chance to make it right.");
+
+  showScreen('screen-card-view');
+  spawnHeartBurst(document.getElementById('cardViewEmoji'), 18);
+  return true;
+}
+
+document.getElementById('cardViewMakeOwn').addEventListener('click', ()=>{
+  window.location.href = window.location.origin + window.location.pathname;
+});
+
+showSharedCardIfPresent();
 </script>
 </body>
 </html>
