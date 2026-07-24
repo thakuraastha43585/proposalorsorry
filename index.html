@@ -753,7 +753,12 @@ function buildShareLink(){
   };
   const encoded = utf8ToBase64Url(JSON.stringify(payload));
   const base = window.location.origin + window.location.pathname;
-  return `${base}?c=${encoded}`;
+  // Using a hash fragment (#c=...) instead of a query string (?c=...):
+  // the hash is never sent to the server, so no host, CDN, or link-preview
+  // tool can strip it before the page loads. Query strings sometimes get
+  // dropped by such services, which was causing recipients to land on the
+  // blank "make your own" screen instead of the personalized card.
+  return `${base}#c=${encoded}`;
 }
 
 function finishUp(message){
@@ -853,31 +858,44 @@ function spawnHeartBurst(anchorEl, count){
 /* ============================================================
    SHARED LINK VIEWER — what opens when someone taps the keepsake link
    ============================================================ */
+function decodeCardPayload(c){
+  try{
+    const obj = JSON.parse(base64UrlToUtf8(c));
+    return {
+      type: obj.t === 'p' ? 'proposal' : 'sorry',
+      theme: obj.th === 'b' ? 'boy' : 'girl',
+      fromName: obj.f,
+      toName: obj.o,
+      customMsg: obj.m
+    };
+  } catch(e){ return null; }
+}
+
 function showSharedCardIfPresent(){
-  const params = new URLSearchParams(window.location.search);
   let payload = null;
 
-  // new, shorter format: ?c=
-  const c = params.get('c');
-  if (c){
-    try{
-      const obj = JSON.parse(base64UrlToUtf8(c));
-      payload = {
-        type: obj.t === 'p' ? 'proposal' : 'sorry',
-        theme: obj.th === 'b' ? 'boy' : 'girl',
-        fromName: obj.f,
-        toName: obj.o,
-        customMsg: obj.m
-      };
-    } catch(e){ payload = null; }
+  // current, most reliable format: data lives in the URL hash (#c=...).
+  // The hash is never sent to the server, so it survives hosts/CDNs/
+  // link-preview tools that strip query strings before serving the page.
+  const hash = window.location.hash; // e.g. "#c=xxxx"
+  if (hash && hash.length > 3 && hash.indexOf('c=') !== -1){
+    const hashValue = hash.slice(hash.indexOf('c=') + 2);
+    payload = decodeCardPayload(hashValue);
   }
 
-  // fallback: older, longer format from links made before this update: ?card=
+  // fallback for links generated before this fix: ?c= query string
   if (!payload){
-    const legacy = params.get('card');
-    if (legacy){
-      try{ payload = JSON.parse(decodeURIComponent(atob(legacy))); }
-      catch(e){ payload = null; }
+    const params = new URLSearchParams(window.location.search);
+    const c = params.get('c');
+    if (c) payload = decodeCardPayload(c);
+
+    // oldest fallback: ?card= (long, unencoded-friendly format)
+    if (!payload){
+      const legacy = params.get('card');
+      if (legacy){
+        try{ payload = JSON.parse(decodeURIComponent(atob(legacy))); }
+        catch(e){ payload = null; }
+      }
     }
   }
 
