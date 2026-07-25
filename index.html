@@ -262,6 +262,15 @@
     to{ opacity:1; transform:scale(1); }
   }
 
+  /* the keepsake card view (what the recipient opens) gets a bigger gif */
+  #cardViewGif{
+    width:260px;
+    height:260px;
+  }
+  @media (max-width:480px){
+    #cardViewGif{ width:220px; height:220px; }
+  }
+
   /* ---- glitter / floating hearts background ---- */
   .glitter-layer{ position:fixed; inset:0; pointer-events:none; z-index:1; overflow:hidden; }
   .drift{
@@ -431,6 +440,8 @@
           <button class="btn btn-ghost" id="copyLinkBtn">Copy</button>
         </div>
         <div class="msg-note" id="copyNote"></div>
+        <a id="shareLinkAnchor" href="#" target="_blank" rel="noopener" style="display:block; word-break:break-all; margin-top:10px; font-weight:700; color:var(--magenta);"></a>
+        <div class="msg-note" id="shareIdNote" style="opacity:.6; font-weight:600;"></div>
       </div>
 
       <button class="btn btn-ghost" id="restartBtn">Start over</button>
@@ -484,7 +495,8 @@ const state = {
   fromName: "",
   toName: "",
   customMsg: "",
-  appliedDiscount: 0
+  appliedDiscount: 0,
+  lastShareId: null
 };
 
 const NO_TAUNTS = [
@@ -743,6 +755,17 @@ function base64UrlToUtf8(b64url){
   return new TextDecoder().decode(bytes);
 }
 
+function generateUniqueId(){
+  // short, human-shareable unique code, e.g. "K3F9-72QX"
+  if (window.crypto && window.crypto.randomUUID){
+    return window.crypto.randomUUID().replace(/-/g,'').slice(0,8).toUpperCase();
+  }
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let id = '';
+  for (let i=0; i<8; i++) id += chars[Math.floor(Math.random()*chars.length)];
+  return id;
+}
+
 function buildShareLink(){
   const payload = {
     t: state.type === 'proposal' ? 'p' : 's',   // p = proposal, s = sorry
@@ -752,31 +775,39 @@ function buildShareLink(){
     m: state.customMsg
   };
   const encoded = utf8ToBase64Url(JSON.stringify(payload));
+  const id = generateUniqueId();
+  state.lastShareId = id;
   const base = window.location.origin + window.location.pathname;
-  // Using a hash fragment (#c=...) instead of a query string (?c=...):
-  // the hash is never sent to the server, so no host, CDN, or link-preview
-  // tool can strip it before the page loads. Query strings sometimes get
-  // dropped by such services, which was causing recipients to land on the
-  // blank "make your own" screen instead of the personalized card.
-  return `${base}#c=${encoded}`;
+  // id is a unique reference code for this specific keepsake; c carries the
+  // actual card data so the link works for the recipient on any device
+  return `${base}?id=${id}&c=${encoded}`;
 }
 
 function finishUp(message){
   document.getElementById('doneMsg').textContent = message;
-  document.getElementById('shareLink').value = buildShareLink();
+  const link = buildShareLink();
+  const linkInput = document.getElementById('shareLink');
+  const anchor = document.getElementById('shareLinkAnchor');
+  linkInput.value = link;
+  anchor.href = link;
+  anchor.textContent = link;
+  document.getElementById('shareIdNote').textContent = 'Keepsake ID: ' + state.lastShareId;
   document.getElementById('copyNote').textContent = '';
   spawnHeartBurst(document.body, 30);
   showScreen('screen-done');
 }
 
 document.getElementById('restartBtn').addEventListener('click', ()=>{
-  state.type = null; state.theme = null; state.appliedDiscount = 0;
+  state.type = null; state.theme = null; state.appliedDiscount = 0; state.lastShareId = null;
   document.querySelectorAll('.tile').forEach(t=>t.classList.remove('selected'));
   document.getElementById('toDetails').disabled = true;
   document.getElementById('fromName').value = '';
   document.getElementById('toName').value = '';
   document.getElementById('customMsg').value = '';
   document.getElementById('discountCode').value = '';
+  document.getElementById('shareLinkAnchor').textContent = '';
+  document.getElementById('shareLinkAnchor').href = '#';
+  document.getElementById('shareIdNote').textContent = '';
   document.body.classList.remove('theme-boy');
   showScreen('screen-start');
 });
@@ -858,44 +889,31 @@ function spawnHeartBurst(anchorEl, count){
 /* ============================================================
    SHARED LINK VIEWER — what opens when someone taps the keepsake link
    ============================================================ */
-function decodeCardPayload(c){
-  try{
-    const obj = JSON.parse(base64UrlToUtf8(c));
-    return {
-      type: obj.t === 'p' ? 'proposal' : 'sorry',
-      theme: obj.th === 'b' ? 'boy' : 'girl',
-      fromName: obj.f,
-      toName: obj.o,
-      customMsg: obj.m
-    };
-  } catch(e){ return null; }
-}
-
 function showSharedCardIfPresent(){
+  const params = new URLSearchParams(window.location.search);
   let payload = null;
 
-  // current, most reliable format: data lives in the URL hash (#c=...).
-  // The hash is never sent to the server, so it survives hosts/CDNs/
-  // link-preview tools that strip query strings before serving the page.
-  const hash = window.location.hash; // e.g. "#c=xxxx"
-  if (hash && hash.length > 3 && hash.indexOf('c=') !== -1){
-    const hashValue = hash.slice(hash.indexOf('c=') + 2);
-    payload = decodeCardPayload(hashValue);
+  // new, shorter format: ?c=
+  const c = params.get('c');
+  if (c){
+    try{
+      const obj = JSON.parse(base64UrlToUtf8(c));
+      payload = {
+        type: obj.t === 'p' ? 'proposal' : 'sorry',
+        theme: obj.th === 'b' ? 'boy' : 'girl',
+        fromName: obj.f,
+        toName: obj.o,
+        customMsg: obj.m
+      };
+    } catch(e){ payload = null; }
   }
 
-  // fallback for links generated before this fix: ?c= query string
+  // fallback: older, longer format from links made before this update: ?card=
   if (!payload){
-    const params = new URLSearchParams(window.location.search);
-    const c = params.get('c');
-    if (c) payload = decodeCardPayload(c);
-
-    // oldest fallback: ?card= (long, unencoded-friendly format)
-    if (!payload){
-      const legacy = params.get('card');
-      if (legacy){
-        try{ payload = JSON.parse(decodeURIComponent(atob(legacy))); }
-        catch(e){ payload = null; }
-      }
+    const legacy = params.get('card');
+    if (legacy){
+      try{ payload = JSON.parse(decodeURIComponent(atob(legacy))); }
+      catch(e){ payload = null; }
     }
   }
 
